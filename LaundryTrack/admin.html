@@ -624,30 +624,33 @@
 
   <body>
     <!-- LOGIN OVERLAY ADMIN -->
+    <!-- LOGIN OVERLAY ADMIN -->
     <div id="adminLoginOverlay">
       <div class="admin-login-card">
         <div class="login-icon">
           <i class="fa-solid fa-lock"></i>
         </div>
         <h2>Login Admin LaundryTrack</h2>
-        <p class="sub">Masukkan kredensial untuk mengakses dashboard.</p>
+        <p class="sub">
+          Masukkan Email dan Password untuk mengakses dashboard.
+        </p>
 
         <div class="form-group">
-          <label>Username</label>
+          <label>Email</label>
           <input
             id="adminUserInput"
-            type="text"
-            placeholder="admin"
+            type="email"
+            placeholder="admin@laundrytrack.com"
             autocomplete="username"
           />
         </div>
 
         <div class="form-group">
-          <label>PIN</label>
+          <label>Password</label>
           <input
             id="adminPinInput"
             type="password"
-            placeholder="••••••"
+            placeholder="••••••••"
             autocomplete="current-password"
           />
         </div>
@@ -659,7 +662,8 @@
         <div class="admin-login-error" id="adminLoginError"></div>
 
         <div class="admin-login-hint">
-          Demo: username <strong>admin</strong> · PIN <strong>admin123</strong>
+          Demo: Email <strong>admin@laundrytrack.com</strong> · Password
+          <strong>password123</strong>
         </div>
       </div>
     </div>
@@ -862,6 +866,6 @@
     <!-- JS -->
     <script src="./js/data.js"></script>
     <script src="./js/api.js"></script>
-    <script src="./js/admin.js"></script>
+    <script src="./js/admin-jwt.js"></script>
   </body>
 </html>

@@ -13,5 +13,6 @@ class Service extends Model
         'nama',
         'deskripsi',
         'harga_per_kg',
+        'image',
     ];
 }
