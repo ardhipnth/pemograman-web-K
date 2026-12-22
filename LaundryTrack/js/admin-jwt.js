@@ -1,17 +1,21 @@
 /* =========================================================
-   LAUNDRYTRACK - ADMIN PORTAL (FINAL JWT + FILE UPLOAD)
+   LAUNDRYTRACK - ADMIN PORTAL (AUTO SILENT LOGIN + FULL PAGES)
 ========================================================= */
 
 const REQUIRE_ADMIN_LOGIN = true;
 const ADMIN_SESSION_KEY = "laundrytrack_admin_session";
+const API_BASE = "http://127.0.0.1:8000/api";
+const DEMO_EMAIL = "admin@laundrytrack.com";
+const DEMO_PASSWORD = "password123";
 
 let adminLoggedIn = false;
+let currentPage = "dashboard";
 let ordersCache = [];
 let ordersLoading = false;
 let ordersError = null;
 
 /* =====================================================
-   1. FUNGSI DASAR & UTILITY
+   1. UTILITY DASAR
 ===================================================== */
 
 function getOrders() {
@@ -57,21 +61,92 @@ function tambahLog(order, status, keterangan) {
 }
 
 function tutupModal() {
-  document.getElementById("modalRoot").innerHTML = "";
+  const root = document.getElementById("modalRoot");
+  if (root) root.innerHTML = "";
 }
 
 /* =====================================================
-   2. FUNGSI LOGIN & LOGOUT (JWT)
+   2. AUTH: AUTO SILENT LOGIN & TOKEN REFRESH
 ===================================================== */
 
-function checkAdminSession() {
+async function loginSilent() {
+  const res = await fetch(`${API_BASE}/login`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({ email: DEMO_EMAIL, password: DEMO_PASSWORD }),
+  });
+
+  if (!res.ok) throw new Error("Auto-login gagal. Pastikan Laravel menyala.");
+
+  const data = await res.json();
+  const token = data.access_token || data.token;
+  if (!token) throw new Error("Token tidak ditemukan di response login.");
+
+  localStorage.setItem("jwt_token", token);
+  localStorage.setItem(ADMIN_SESSION_KEY, "true");
+  adminLoggedIn = true;
+  return token;
+}
+
+async function getToken(forceRefresh = false) {
+  let token = localStorage.getItem("jwt_token");
+  if (!token || forceRefresh) {
+    token = await loginSilent();
+  }
+  return token;
+}
+
+async function authFetch(url, options = {}, retry = true) {
+  let token = await getToken();
+  const isFormData = options.body instanceof FormData;
+
+  const headers = {
+    Accept: "application/json",
+    ...(options.headers || {}),
+    Authorization: "Bearer " + token,
+  };
+  if (!isFormData && !headers["Content-Type"]) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  let res = await fetch(url, { ...options, headers });
+
+  if (res.status === 401 && retry) {
+    try {
+      token = await getToken(true); // auto login ulang silent
+      headers.Authorization = "Bearer " + token;
+      res = await fetch(url, { ...options, headers });
+    } catch (e) {
+      // biarkan res 401 dikembalikan
+    }
+  }
+
+  return res;
+}
+
+async function checkAdminSession() {
   if (!REQUIRE_ADMIN_LOGIN) return true;
-  if (localStorage.getItem(ADMIN_SESSION_KEY)) {
-    document.getElementById("adminLoginOverlay").classList.add("hidden");
+
+  const token = localStorage.getItem("jwt_token");
+  const session = localStorage.getItem(ADMIN_SESSION_KEY);
+
+  if (token && session) {
+    adminLoggedIn = true;
+    document.getElementById("adminLoginOverlay")?.classList.add("hidden");
     return true;
   }
-  document.getElementById("adminLoginOverlay").classList.remove("hidden");
-  return false;
+
+  try {
+    await loginSilent();
+    document.getElementById("adminLoginOverlay")?.classList.add("hidden");
+    return true;
+  } catch (e) {
+    document.getElementById("adminLoginOverlay")?.classList.remove("hidden");
+    return false;
+  }
 }
 
 async function adminLogin() {
@@ -90,26 +165,28 @@ async function adminLogin() {
   }
 
   try {
-    const response = await fetch("http://127.0.0.1:8000/api/login", {
+    const response = await fetch(`${API_BASE}/login`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Accept: "application/json",
       },
-      body: JSON.stringify({ email: email, password: password }),
+      body: JSON.stringify({ email, password }),
     });
 
     const data = await response.json();
 
     if (response.ok) {
-      localStorage.setItem("jwt_token", data.access_token);
+      const token = data.access_token || data.token;
+      localStorage.setItem("jwt_token", token);
       localStorage.setItem(ADMIN_SESSION_KEY, "true");
+      adminLoggedIn = true;
 
       if (err) err.textContent = "";
-      document.getElementById("adminLoginOverlay").classList.add("hidden");
+      document.getElementById("adminLoginOverlay")?.classList.add("hidden");
 
-      alert("Login Berhasil!");
       await loadOrdersFromAPI();
+      tampilkanHalaman(currentPage);
     } else {
       if (err) {
         err.style.color = "#dc2626";
@@ -119,7 +196,8 @@ async function adminLogin() {
   } catch (error) {
     if (err) {
       err.style.color = "#dc2626";
-      err.textContent = "Gagal terhubung ke server. (Pastikan Laravel menyala)";
+      err.textContent =
+        "Gagal terhubung ke server. (Pastikan Laravel menyala di port 8000)";
     }
   }
 }
@@ -131,7 +209,7 @@ function adminLogout() {
 }
 
 /* =====================================================
-   3. FUNGSI CRUD PESANAN (ORDERS)
+   3. CRUD PESANAN (ORDERS)
 ===================================================== */
 
 async function loadOrdersFromAPI() {
@@ -145,6 +223,7 @@ async function loadOrdersFromAPI() {
     ordersError = null;
     renderOrders();
     if (typeof tampilkanOrdersAPI === "function") tampilkanOrdersAPI();
+    if (currentPage !== "dashboard") tampilkanHalaman(currentPage);
     return ordersCache;
   } catch (error) {
     ordersError = error.message || "Tidak dapat terhubung ke server.";
@@ -157,18 +236,18 @@ async function loadOrdersFromAPI() {
 
 function updateDashboard() {
   const orders = getOrders();
-  if (document.getElementById("statMasuk"))
-    document.getElementById("statMasuk").textContent = orders.length;
-  if (document.getElementById("statJemput"))
-    document.getElementById("statJemput").textContent = orders.filter(
+  const el = (id) => document.getElementById(id);
+  if (el("statMasuk")) el("statMasuk").textContent = orders.length;
+  if (el("statJemput"))
+    el("statJemput").textContent = orders.filter(
       (o) => o.status === "menunggu" || o.status === "ditugaskan_jemput",
     ).length;
-  if (document.getElementById("statProses"))
-    document.getElementById("statProses").textContent = orders.filter((o) =>
+  if (el("statProses"))
+    el("statProses").textContent = orders.filter((o) =>
       ["dijemput", "dicuci", "disetrika"].includes(o.status),
     ).length;
-  if (document.getElementById("statUang"))
-    document.getElementById("statUang").textContent = money(
+  if (el("statUang"))
+    el("statUang").textContent = money(
       orders
         .filter((o) => o.status === "selesai")
         .reduce((sum, o) => sum + Number(o.total || 0), 0),
@@ -184,7 +263,9 @@ function renderOrders() {
     return;
   }
   if (ordersError) {
-    tbody.innerHTML = `<tr><td colspan="9"><div class="empty-state" style="color:#dc2626"><strong>Gagal memuat</strong><p>${escapeHTML(ordersError)}</p></div></td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="9"><div class="empty-state" style="color:#dc2626"><strong>Gagal memuat</strong><p>${escapeHTML(
+      ordersError,
+    )}</p></div></td></tr>`;
     return;
   }
 
@@ -273,16 +354,18 @@ function bukaFormOrder() {
 
 async function simpanOrderBaru(e) {
   e.preventDefault();
-  const nama = document.getElementById("orderNama").value.trim(),
-    hp = document.getElementById("orderHp").value.trim(),
-    alamat = document.getElementById("orderAlamat").value.trim(),
-    paket = document.getElementById("orderPaket").value,
-    layanan = document.getElementById("orderLayanan").value;
+  const nama = document.getElementById("orderNama").value.trim();
+  const hp = document.getElementById("orderHp").value.trim();
+  const alamat = document.getElementById("orderAlamat").value.trim();
+  const paket = document.getElementById("orderPaket").value;
+  const layanan = document.getElementById("orderLayanan").value;
+
   const orders = getOrders();
   const id =
     typeof buatIdNota === "function"
       ? buatIdNota()
       : "INV-" + String(orders.length + 1).padStart(4, "0");
+
   const order = {
     id,
     nama,
@@ -307,6 +390,7 @@ async function simpanOrderBaru(e) {
     ],
     dibuat: Date.now(),
   };
+
   try {
     await createOrderAPI(order);
     tutupModal();
@@ -326,6 +410,7 @@ function bukaAssign(orderId, tipe) {
           { id: "KR-01", nama: "Budi" },
           { id: "KR-02", nama: "Andi" },
         ];
+
   document.getElementById("modalRoot").innerHTML = `
     <div class="modal-overlay"><div class="modal"><div class="modal-header"><h3>Tugaskan Kurir</h3><button class="close-modal" onclick="tutupModal()"><i class="fa-solid fa-xmark"></i></button></div>
     <div style="background:#f8fafc;padding:14px;border-radius:10px;margin-bottom:16px"><strong>${escapeHTML(order.id)}</strong><p style="font-size:12px">${escapeHTML(order.nama)}</p></div>
@@ -346,6 +431,7 @@ async function tugaskanKurir(orderId, tipe) {
         ];
   const courier = daftar.find((k) => k.id === courierId);
   if (!courier) return;
+
   const update = { ...order };
   if (tipe === "jemput") {
     update.kurirJemput = courier;
@@ -357,6 +443,7 @@ async function tugaskanKurir(orderId, tipe) {
     update.status = "ditugaskan_antar";
     tambahLog(update, "ditugaskan_antar", "Kurir ditugaskan antar");
   }
+
   try {
     await updateOrderAPI(orderId, update);
     tutupModal();
@@ -418,6 +505,7 @@ async function lanjutStatus(orderId) {
     nextStatus = order.layanan === "Komplit" ? "disetrika" : "siap";
   else if (order.status === "disetrika") nextStatus = "siap";
   if (!nextStatus) return;
+
   const update = { ...order, status: nextStatus };
   tambahLog(update, nextStatus, getStatusInfo(nextStatus).label);
   try {
@@ -454,12 +542,11 @@ async function resetData() {
 }
 
 /* =====================================================
-   4. FUNGSI CRUD LAYANAN (SERVICES) + FILE UPLOAD
+   4. CRUD LAYANAN (SERVICES) + AUTO TOKEN
 ===================================================== */
 
 async function renderLayananPage() {
   const dynamic = document.getElementById("dynamicPage");
-  // TASK 04: Tambahkan kolom Gambar di header tabel
   dynamic.innerHTML = `
     <section class="content-card">
       <div class="section-header">
@@ -478,18 +565,14 @@ async function renderLayananPage() {
 }
 
 async function loadServices() {
+  const tbody = document.getElementById("serviceBody");
   try {
-    const token = localStorage.getItem("jwt_token");
-    const res = await fetch("http://127.0.0.1:8000/api/services", {
-      method: "GET",
-      headers: { Accept: "application/json", Authorization: "Bearer " + token },
-    });
-
-    if (!res.ok) throw new Error("Gagal memuat data");
+    const res = await authFetch(`${API_BASE}/services`, { method: "GET" });
+    if (!res.ok)
+      throw new Error("Gagal memuat data layanan (" + res.status + ")");
 
     const result = await res.json();
-    const data = result.data || [];
-    const tbody = document.getElementById("serviceBody");
+    const data = Array.isArray(result) ? result : result.data || [];
     if (!tbody) return;
 
     if (!data.length) {
@@ -498,42 +581,35 @@ async function loadServices() {
       return;
     }
 
-    // TASK 04: Tampilkan Gambar
     tbody.innerHTML = data
       .map((s, i) => {
-        // Buat URL gambar. Jika kosong, tampilkan strip '-'
         const imageUrl = s.image
           ? `http://127.0.0.1:8000/storage/${s.image}`
           : null;
         const imageHtml = imageUrl
-          ? `<img src="${imageUrl}" style="width: 60px; height: 60px; object-fit: cover; border-radius: 8px;" alt="Gambar">`
+          ? `<img src="${imageUrl}" style="width:60px;height:60px;object-fit:cover;border-radius:8px;" alt="Gambar">`
           : "-";
-
         return `
-      <tr>
-        <td>${i + 1}</td>
-        <td>${imageHtml}</td>
-        <td><strong>${s.nama}</strong></td>
-        <td>${s.deskripsi || "-"}</td>
-        <td>Rp ${Number(s.harga_per_kg).toLocaleString("id-ID")}</td>
-        <td>
-          <button class="btn btn-warning" onclick="bukaEditLayanan(${s.id})">Edit</button>
-          <button class="btn btn-danger" onclick="hapusLayanan(${s.id})">Hapus</button>
-        </td>
-      </tr>
-    `;
+        <tr>
+          <td>${i + 1}</td>
+          <td>${imageHtml}</td>
+          <td><strong>${escapeHTML(s.nama)}</strong></td>
+          <td>${escapeHTML(s.deskripsi || "-")}</td>
+          <td>Rp ${Number(s.harga_per_kg).toLocaleString("id-ID")}</td>
+          <td>
+            <button class="btn btn-warning" onclick="bukaEditLayanan(${s.id})">Edit</button>
+            <button class="btn btn-danger" onclick="hapusLayanan(${s.id})">Hapus</button>
+          </td>
+        </tr>`;
       })
       .join("");
   } catch (err) {
-    const tbody = document.getElementById("serviceBody");
     if (tbody)
-      tbody.innerHTML =
-        '<tr><td colspan="6" style="color:red;">Gagal memuat data. (Cek Token/CORS)</td></tr>';
+      tbody.innerHTML = `<tr><td colspan="6" style="color:red;">Gagal memuat data: ${escapeHTML(err.message)}</td></tr>`;
   }
 }
 
 function bukaFormLayanan() {
-  // TASK 02: Tambahkan input file
   document.getElementById("modalRoot").innerHTML = `
     <div class="modal-overlay"><div class="modal"><div class="modal-header"><h3>Tambah Layanan</h3><button class="close-modal" onclick="tutupModal()"><i class="fa-solid fa-xmark"></i></button></div>
     <form onsubmit="simpanLayanan(event)">
@@ -542,15 +618,11 @@ function bukaFormLayanan() {
       <div class="form-group"><label>Harga per Kg</label><input id="layananHarga" type="number" required /></div>
       <div class="form-group"><label>Gambar Layanan (Opsional)</label><input id="layananGambar" type="file" accept="image/*" /></div>
       <div class="form-actions"><button type="button" class="btn btn-secondary" onclick="tutupModal()">Batal</button><button type="submit" class="btn btn-primary">Simpan</button></div>
-    </form></div></div>
-  `;
+    </form></div></div>`;
 }
 
 async function simpanLayanan(e) {
   e.preventDefault();
-  const token = localStorage.getItem("jwt_token");
-
-  // TASK 02: Gunakan FormData untuk mengirim File
   const formData = new FormData();
   formData.append("nama", document.getElementById("layananNama").value);
   formData.append(
@@ -561,29 +633,27 @@ async function simpanLayanan(e) {
     "harga_per_kg",
     document.getElementById("layananHarga").value,
   );
-
   const fileInput = document.getElementById("layananGambar");
-  if (fileInput.files[0]) {
-    formData.append("image", fileInput.files[0]);
-  }
+  if (fileInput.files[0]) formData.append("image", fileInput.files[0]);
 
   try {
-    const res = await fetch("http://127.0.0.1:8000/api/services", {
+    const res = await authFetch(`${API_BASE}/services`, {
       method: "POST",
-      // PERHATIAN: HAPUS "Content-Type": "application/json" jika pakai FormData!
-      headers: { Accept: "application/json", Authorization: "Bearer " + token },
       body: formData,
     });
 
     if (res.status === 422) {
       const errData = await res.json();
-      const errorMsg = Object.values(errData.errors).flat().join("\n");
-      alert("Validasi Gagal:\n" + errorMsg);
+      const msg =
+        Object.values(errData.errors || {})
+          .flat()
+          .join("\n") || errData.message;
+      alert("Validasi Gagal:\n" + msg);
       return;
     }
-
     if (!res.ok) {
-      alert("Sesi habis. Silakan login ulang.");
+      const errText = await res.text();
+      alert(`Gagal menyimpan layanan (HTTP ${res.status}).\n${errText}`);
       return;
     }
 
@@ -591,40 +661,35 @@ async function simpanLayanan(e) {
     loadServices();
     alert("Layanan berhasil ditambahkan!");
   } catch (err) {
-    alert("Gagal menghubungi server.");
+    alert("Gagal menghubungi server: " + err.message);
   }
 }
 
 async function bukaEditLayanan(id) {
   try {
-    const token = localStorage.getItem("jwt_token");
-    const res = await fetch(`http://127.0.0.1:8000/api/services/${id}`, {
-      headers: { Accept: "application/json", Authorization: "Bearer " + token },
+    const res = await authFetch(`${API_BASE}/services/${id}`, {
+      method: "GET",
     });
+    if (!res.ok) throw new Error("HTTP " + res.status);
     const result = await res.json();
-    const s = result.data;
+    const s = result.data || result;
 
-    // Tambahkan input file di form edit
     document.getElementById("modalRoot").innerHTML = `
       <div class="modal-overlay"><div class="modal"><div class="modal-header"><h3>Edit Layanan</h3><button class="close-modal" onclick="tutupModal()"><i class="fa-solid fa-xmark"></i></button></div>
       <form onsubmit="simpanEditLayanan(event, ${s.id})">
-        <div class="form-group"><label>Nama Layanan</label><input id="editLayananNama" type="text" value="${s.nama}" required /></div>
-        <div class="form-group"><label>Deskripsi</label><textarea id="editLayananDeskripsi" required>${s.deskripsi}</textarea></div>
+        <div class="form-group"><label>Nama Layanan</label><input id="editLayananNama" type="text" value="${escapeHTML(s.nama)}" required /></div>
+        <div class="form-group"><label>Deskripsi</label><textarea id="editLayananDeskripsi" required>${escapeHTML(s.deskripsi || "")}</textarea></div>
         <div class="form-group"><label>Harga per Kg</label><input id="editLayananHarga" type="number" value="${s.harga_per_kg}" required /></div>
         <div class="form-group"><label>Ganti Gambar (Opsional)</label><input id="editLayananGambar" type="file" accept="image/*" /></div>
         <div class="form-actions"><button type="button" class="btn btn-secondary" onclick="tutupModal()">Batal</button><button type="submit" class="btn btn-primary">Update</button></div>
-      </form></div></div>
-    `;
+      </form></div></div>`;
   } catch (err) {
-    alert("Gagal mengambil data layanan.");
+    alert("Gagal mengambil data layanan: " + err.message);
   }
 }
 
 async function simpanEditLayanan(e, id) {
   e.preventDefault();
-  const token = localStorage.getItem("jwt_token");
-
-  // TASK 02: Gunakan FormData
   const formData = new FormData();
   formData.append("nama", document.getElementById("editLayananNama").value);
   formData.append(
@@ -635,29 +700,28 @@ async function simpanEditLayanan(e, id) {
     "harga_per_kg",
     document.getElementById("editLayananHarga").value,
   );
-  formData.append("_method", "PUT"); // Wajib untuk upload file via method PUT di Laravel
-
+  formData.append("_method", "PUT");
   const fileInput = document.getElementById("editLayananGambar");
-  if (fileInput.files[0]) {
-    formData.append("image", fileInput.files[0]);
-  }
+  if (fileInput.files[0]) formData.append("image", fileInput.files[0]);
 
   try {
-    const res = await fetch(`http://127.0.0.1:8000/api/services/${id}`, {
-      method: "POST", // Wajib menggunakan POST, karena method PUT tidak bisa baca file
-      headers: { Accept: "application/json", Authorization: "Bearer " + token },
+    const res = await authFetch(`${API_BASE}/services/${id}`, {
+      method: "POST",
       body: formData,
     });
 
     if (res.status === 422) {
       const errData = await res.json();
-      const errorMsg = Object.values(errData.errors).flat().join("\n");
-      alert("Validasi Gagal:\n" + errorMsg);
+      const msg =
+        Object.values(errData.errors || {})
+          .flat()
+          .join("\n") || errData.message;
+      alert("Validasi Gagal:\n" + msg);
       return;
     }
-
     if (!res.ok) {
-      alert("Sesi habis. Silakan login ulang.");
+      const errText = await res.text();
+      alert(`Gagal update layanan (HTTP ${res.status}).\n${errText}`);
       return;
     }
 
@@ -665,30 +729,207 @@ async function simpanEditLayanan(e, id) {
     loadServices();
     alert("Layanan berhasil diperbarui!");
   } catch (err) {
-    alert("Gagal menghubungi server.");
+    alert("Gagal menghubungi server: " + err.message);
   }
 }
 
 async function hapusLayanan(id) {
   if (!confirm("Yakin hapus layanan ini?")) return;
-  const token = localStorage.getItem("jwt_token");
   try {
-    const res = await fetch(`http://127.0.0.1:8000/api/services/${id}`, {
+    const res = await authFetch(`${API_BASE}/services/${id}`, {
       method: "DELETE",
-      headers: { Accept: "application/json", Authorization: "Bearer " + token },
     });
     if (!res.ok) {
-      alert("Sesi habis. Silakan login ulang.");
+      const errText = await res.text();
+      alert(`Gagal menghapus layanan (HTTP ${res.status}).\n${errText}`);
       return;
     }
     loadServices();
   } catch (err) {
-    alert("Gagal menghapus layanan.");
+    alert("Gagal menghapus layanan: " + err.message);
   }
 }
 
 /* =====================================================
-   5. NAVIGASI & INITIALIZATION
+   5. HALAMAN ARMADA, PELANGGAN, LAPORAN
+===================================================== */
+
+function renderArmadaPage() {
+  const dynamic = document.getElementById("dynamicPage");
+  const daftar =
+    typeof DAFTAR_KURIR !== "undefined"
+      ? DAFTAR_KURIR
+      : [
+          { id: "KR-01", nama: "Budi" },
+          { id: "KR-02", nama: "Andi" },
+        ];
+
+  const orders = getOrders();
+
+  const rows = daftar
+    .map((k, idx) => {
+      const jemput = orders.filter(
+        (o) =>
+          (o.kurirJemput?.id === k.id || o.kurir?.id === k.id) &&
+          o.status === "ditugaskan_jemput",
+      );
+      const antar = orders.filter(
+        (o) => o.kurirAntar?.id === k.id && o.status === "ditugaskan_antar",
+      );
+      const aktif = jemput.length + antar.length;
+      const statusBadge = aktif
+        ? `<span class="badge badge-assigned">Sedang Bertugas (${aktif})</span>`
+        : `<span class="badge badge-selesai">Standby</span>`;
+
+      return `
+      <tr>
+        <td>${idx + 1}</td>
+        <td><strong>${escapeHTML(k.id)}</strong></td>
+        <td><strong>${escapeHTML(k.nama)}</strong></td>
+        <td>${statusBadge}</td>
+        <td>${jemput.length} order</td>
+        <td>${antar.length} order</td>
+        <td>${escapeHTML(k.hp || "-")}</td>
+      </tr>`;
+    })
+    .join("");
+
+  dynamic.innerHTML = `
+    <section class="content-card">
+      <div class="section-header">
+        <div><h2>Armada Kurir</h2><p>Pantau kurir dan tugas jemput/antar yang sedang berjalan.</p></div>
+      </div>
+      <div class="table-container">
+        <table>
+          <thead><tr><th>No</th><th>ID Kurir</th><th>Nama Kurir</th><th>Status</th><th>Tugas Jemput</th><th>Tugas Antar</th><th>Kontak</th></tr></thead>
+          <tbody>${rows || '<tr><td colspan="7">Belum ada data kurir</td></tr>'}</tbody>
+        </table>
+      </div>
+    </section>`;
+}
+
+function renderPelangganPage() {
+  const dynamic = document.getElementById("dynamicPage");
+  const orders = getOrders();
+  const map = new Map();
+
+  orders.forEach((o) => {
+    const key = (o.hp || "") + "|" + (o.nama || "");
+    if (!map.has(key)) {
+      map.set(key, {
+        nama: o.nama || "-",
+        hp: o.hp || "-",
+        alamat: o.alamat || "-",
+        jumlah: 0,
+        total: 0,
+        statusTerakhir: o.status,
+      });
+    }
+    const item = map.get(key);
+    item.jumlah += 1;
+    item.total += Number(o.total || 0);
+    item.statusTerakhir = o.status;
+  });
+
+  const list = Array.from(map.values());
+  const rows = list
+    .map((c, i) => {
+      const st = getStatusInfo(c.statusTerakhir);
+      return `
+      <tr>
+        <td>${i + 1}</td>
+        <td><strong>${escapeHTML(c.nama)}</strong></td>
+        <td>${escapeHTML(c.hp)}</td>
+        <td>${escapeHTML(c.alamat)}</td>
+        <td>${c.jumlah} pesanan</td>
+        <td><strong>${money(c.total)}</strong></td>
+        <td><span class="badge ${st.badge}">${escapeHTML(st.label)}</span></td>
+      </tr>`;
+    })
+    .join("");
+
+  dynamic.innerHTML = `
+    <section class="content-card">
+      <div class="section-header">
+        <div><h2>Daftar Pelanggan</h2><p>Data pelanggan dihimpun dari seluruh pesanan LaundryTrack.</p></div>
+      </div>
+      <div class="table-container">
+        <table>
+          <thead><tr><th>No</th><th>Nama Pelanggan</th><th>No HP</th><th>Alamat</th><th>Total Pesanan</th><th>Total Transaksi</th><th>Status Terakhir</th></tr></thead>
+          <tbody>${rows || '<tr><td colspan="7">Belum ada pelanggan</td></tr>'}</tbody>
+        </table>
+      </div>
+    </section>`;
+}
+
+function renderLaporanPage() {
+  const dynamic = document.getElementById("dynamicPage");
+  const orders = getOrders();
+  const selesai = orders.filter((o) => o.status === "selesai");
+  const proses = orders.filter((o) => o.status !== "selesai");
+  const totalPendapatan = selesai.reduce((s, o) => s + Number(o.total || 0), 0);
+  const totalBerat = orders.reduce((s, o) => s + Number(o.berat || 0), 0);
+
+  const statusGroups = {};
+  orders.forEach((o) => {
+    const label = getStatusInfo(o.status).label;
+    statusGroups[label] = (statusGroups[label] || 0) + 1;
+  });
+
+  const rekapRows = Object.entries(statusGroups)
+    .map(
+      ([label, count]) =>
+        `<tr><td>${escapeHTML(label)}</td><td><strong>${count}</strong> pesanan</td></tr>`,
+    )
+    .join("");
+
+  dynamic.innerHTML = `
+    <section class="stats-grid" style="margin-bottom:20px;">
+      <div class="stat-card"><div class="stat-icon icon-blue"><i class="fa-solid fa-shirt"></i></div><div class="stat-details"><h3>${orders.length}</h3><p>Total Pesanan</p></div></div>
+      <div class="stat-card"><div class="stat-icon icon-yellow"><i class="fa-solid fa-spinner"></i></div><div class="stat-details"><h3>${proses.length}</h3><p>Sedang Diproses</p></div></div>
+      <div class="stat-card"><div class="stat-icon icon-green"><i class="fa-solid fa-check"></i></div><div class="stat-details"><h3>${selesai.length}</h3><p>Pesanan Selesai</p></div></div>
+      <div class="stat-card"><div class="stat-icon icon-purple"><i class="fa-solid fa-money-bill-wave"></i></div><div class="stat-details"><h3>${money(totalPendapatan)}</h3><p>Total Pendapatan</p></div></div>
+    </section>
+
+    <section class="content-card" style="margin-bottom:20px;">
+      <div class="section-header"><div><h2>Rekap Status Pesanan</h2><p>Jumlah pesanan berdasarkan status saat ini.</p></div></div>
+      <div class="table-container">
+        <table>
+          <thead><tr><th>Status</th><th>Jumlah</th></tr></thead>
+          <tbody>${rekapRows || '<tr><td colspan="2">Belum ada data</td></tr>'}</tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="content-card">
+      <div class="section-header"><div><h2>Ringkasan Operasional</h2><p>Total berat cucian yang tercatat: <strong>${totalBerat} kg</strong></p></div></div>
+      <div class="table-container">
+        <table>
+          <thead><tr><th>ID Nota</th><th>Pelanggan</th><th>Paket</th><th>Berat</th><th>Total</th><th>Status</th></tr></thead>
+          <tbody>
+            ${
+              orders
+                .map(
+                  (o) => `
+              <tr>
+                <td><span class="order-id">${escapeHTML(o.id)}</span></td>
+                <td>${escapeHTML(o.nama || "-")}</td>
+                <td>${escapeHTML(o.paket || "-")}</td>
+                <td>${o.berat ? o.berat + " kg" : "-"}</td>
+                <td>${o.total ? money(o.total) : "-"}</td>
+                <td><span class="badge ${getStatusInfo(o.status).badge}">${escapeHTML(getStatusInfo(o.status).label)}</span></td>
+              </tr>`,
+                )
+                .join("") || '<tr><td colspan="6">Belum ada transaksi</td></tr>'
+            }
+          </tbody>
+        </table>
+      </div>
+    </section>`;
+}
+
+/* =====================================================
+   6. NAVIGASI & INIT
 ===================================================== */
 
 function setupNavigation() {
@@ -705,28 +946,50 @@ function setupNavigation() {
 }
 
 function tampilkanHalaman(page) {
-  const dash = document.getElementById("dashboardPage"),
-    dyn = document.getElementById("dynamicPage"),
-    title = document.getElementById("pageTitle"),
-    desc = document.getElementById("pageDescription");
+  currentPage = page;
+  const dash = document.getElementById("dashboardPage");
+  const dyn = document.getElementById("dynamicPage");
+  const title = document.getElementById("pageTitle");
+  const desc = document.getElementById("pageDescription");
   if (!dash || !dyn) return;
 
   if (page === "dashboard") {
     dash.style.display = "block";
     dyn.style.display = "none";
-    title.textContent = "Dashboard";
-    desc.textContent = "Pantau operasional.";
+    title.textContent = "Dashboard Overview";
+    desc.textContent = "Pantau semua operasional laundry hari ini.";
     renderOrders();
     return;
   }
 
   dash.style.display = "none";
   dyn.style.display = "block";
-  title.textContent = page.toUpperCase();
-  desc.textContent = "";
 
   if (page === "pesanan") {
-    dyn.innerHTML = `<section class="content-card"><table><thead><tr><th>ID</th><th>Pelanggan</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${getOrders().map(renderOrderRow).join("")}</tbody></table></section>`;
+    title.textContent = "Pesanan";
+    desc.textContent = "Daftar seluruh pesanan LaundryTrack.";
+    dyn.innerHTML = `
+      <section class="content-card">
+        <div class="section-header"><div><h2>Semua Pesanan</h2><p>Kelola dan pantau status seluruh order.</p></div></div>
+        <div class="table-container">
+          <table>
+            <thead><tr><th>ID Nota</th><th>Pelanggan</th><th>Paket</th><th>Layanan</th><th>Berat</th><th>Total</th><th>Status</th><th>Kurir</th><th>Aksi</th></tr></thead>
+            <tbody>${getOrders().map(renderOrderRow).join("") || '<tr><td colspan="9">Tidak ada pesanan</td></tr>'}</tbody>
+          </table>
+        </div>
+      </section>`;
+  } else if (page === "armada") {
+    title.textContent = "Armada Kurir";
+    desc.textContent = "Status dan tugas kurir LaundryTrack.";
+    renderArmadaPage();
+  } else if (page === "pelanggan") {
+    title.textContent = "Pelanggan";
+    desc.textContent = "Data pelanggan dari seluruh pesanan.";
+    renderPelangganPage();
+  } else if (page === "laporan") {
+    title.textContent = "Laporan";
+    desc.textContent = "Rekap pendapatan dan operasional laundry.";
+    renderLaporanPage();
   } else if (page === "paket") {
     title.textContent = "Kelola Layanan";
     desc.textContent = "CRUD Layanan (Laravel)";
@@ -738,7 +1001,6 @@ function tampilkanHalaman(page) {
 
 document.addEventListener("DOMContentLoaded", async function () {
   setupNavigation();
-  const loggedIn = checkAdminSession();
   document
     .getElementById("adminLoginBtn")
     ?.addEventListener("click", adminLogin);
@@ -748,9 +1010,15 @@ document.addEventListener("DOMContentLoaded", async function () {
   document
     .getElementById("filterStatus")
     ?.addEventListener("change", renderOrders);
+
+  const loggedIn = await checkAdminSession();
   if (loggedIn) await loadOrdersFromAPI();
+  tampilkanHalaman(currentPage);
 });
 
 window.addEventListener("laundrytrack:orders-updated", function () {
-  if (adminLoggedIn) renderOrders();
+  if (adminLoggedIn) {
+    renderOrders();
+    if (currentPage !== "dashboard") tampilkanHalaman(currentPage);
+  }
 });

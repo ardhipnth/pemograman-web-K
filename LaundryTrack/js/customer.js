@@ -11,46 +11,44 @@
     return Array.isArray(ordersCache) ? ordersCache : [];
   }
 
-  async function loadOrdersFromAPI() {
-    if (ordersLoading) return getOrders();
-    if (typeof getOrdersAPI !== "function") return getOrders();
+  // Fallback kalau api.js belum load describeError()
+  function friendlyError(error) {
+    if (typeof describeError === "function") return describeError(error);
+    const msg = String(error?.message || error || "");
+    if (msg.includes("Failed to fetch") || msg.includes("NetworkError")) {
+      return "Tidak dapat terhubung ke server. Pastikan XAMPP running dan CORS sudah aktif.";
+    }
+    return msg;
+  }
 
-    ordersLoading = true;
+  async function loadOrdersFromAPI() {
+    if (typeof getOrdersAPI !== "function") {
+      console.error(
+        "getOrdersAPI() tidak ditemukan. Pastikan api.js dimuat sebelum customer.js.",
+      );
+      return getOrders();
+    }
+
     try {
+      ordersLoading = true;
+      ordersError = null;
+
       const data = await getOrdersAPI();
       ordersCache = Array.isArray(data) ? data : [];
-      ordersError = null;
+      ordersLoading = false;
 
       if (hpAktif) {
         const order = getOrders()
           .filter((o) => normalisasiHp(o.hp) === hpAktif)
           .sort((a, b) => Number(b.dibuat || 0) - Number(a.dibuat || 0))[0];
-
-        if (order) {
-          const signature = [
-            order.id,
-            order.status,
-            order.dijemputPada,
-            order.selesaiPada,
-            order.berat,
-            order.total,
-            JSON.stringify(order.log || [])
-          ].join("|");
-
-          if (signature !== lastDisplayedOrderSignature) {
-            lastDisplayedOrderSignature = signature;
-            tampilkanHasil(order);
-          }
-        }
+        if (order) tampilkanHasil(order);
       }
-
       return ordersCache;
     } catch (error) {
-      ordersError = error.message || "Tidak dapat terhubung ke server.";
+      ordersLoading = false;
+      ordersError = friendlyError(error);
       console.error("Gagal memuat order dari API:", error);
       return getOrders();
-    } finally {
-      ordersLoading = false;
     }
   }
 
@@ -120,7 +118,12 @@
     /* Error state */
     if (ordersError) {
       if (error) {
-        error.textContent = "Gagal terhubung ke server: " + ordersError;
+        error.innerHTML = `
+          <strong>Gagal terhubung ke server.</strong><br>
+          <span style="font-size:0.7rem">${esc(ordersError)}</span><br>
+          <em style="font-size:0.68rem;color:#64748b">
+            Klik "Cek Status" lagi untuk mencoba ulang.
+          </em>`;
         error.style.color = "#dc2626";
         error.style.display = "block";
       }
@@ -211,27 +214,13 @@
     const container = document.getElementById("customerOrderInfo");
     if (!container) return;
 
-    // --- PEMBERSIH DATA KURIR ---
-    let kj = order.kurirJemput;
-    if (typeof kj === "string") {
-      try {
-        kj = JSON.parse(kj);
-      } catch (e) {}
-    }
-    let ka = order.kurirAntar;
-    if (typeof ka === "string") {
-      try {
-        ka = JSON.parse(ka);
-      } catch (e) {}
-    }
-
     const berat = order.berat ? `${order.berat} kg` : "Belum ditimbang";
     const total = order.total ? rupiah(order.total) : "Belum ditentukan";
     const harga = order.hargaPerKg
       ? `${rupiah(order.hargaPerKg)}/kg`
       : "Belum ditentukan";
-    const kurirJemput = kj?.nama || "Belum ditugaskan";
-    const kurirAntar = ka?.nama || "Belum ditugaskan";
+    const kurirJemput = order.kurirJemput?.nama || "Belum ditugaskan";
+    const kurirAntar = order.kurirAntar?.nama || "Belum ditugaskan";
 
     container.innerHTML = `
       <div class="detail-box"><span>Paket</span><strong>${esc(order.paket)}</strong></div>
@@ -327,7 +316,11 @@
       alert("Pesanan berhasil dibuat dan sudah masuk ke server LaundryTrack.");
     } catch (error) {
       console.error("Gagal membuat pesanan customer:", error);
-      alert("Pesanan gagal dibuat. Pastikan server API sedang berjalan.");
+      alert(
+        "Pesanan gagal dibuat.\n\n" +
+          friendlyError(error) +
+          "\n\nPastikan XAMPP (Apache+MySQL) running dan CORS sudah dikonfigurasi di backend-php/cors.php.",
+      );
     }
   };
 
@@ -353,6 +346,6 @@
     await loadOrdersFromAPI();
 
     if (pollingCustomer) clearInterval(pollingCustomer);
-    pollingCustomer = setInterval(loadOrdersFromAPI, 15000);
+    pollingCustomer = setInterval(loadOrdersFromAPI, 3000);
   });
 })();
